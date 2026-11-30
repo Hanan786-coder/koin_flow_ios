@@ -53,12 +53,16 @@ class InsightsCard extends StatefulWidget {
     required this.now,
     required this.budget,
     required this.hidden,
+    this.incomeIn,
   });
 
   final List<Expense> expenses;
   final DateTime now;
   final double budget;
   final bool hidden;
+
+  /// Income received in a given month; it raises that month's target.
+  final double Function(DateTime month)? incomeIn;
 
   @override
   State<InsightsCard> createState() => _InsightsCardState();
@@ -80,6 +84,7 @@ class _InsightsCardState extends State<InsightsCard> {
         now: widget.now,
         budget: widget.budget,
         hidden: widget.hidden,
+        incomeIn: widget.incomeIn,
       ),
       InsightView.calendar => _CalendarView(
         expenses: widget.expenses,
@@ -443,11 +448,13 @@ class _PaceView extends StatefulWidget {
     required this.now,
     required this.budget,
     required this.hidden,
+    this.incomeIn,
   });
   final List<Expense> expenses;
   final DateTime now;
   final double budget;
   final bool hidden;
+  final double Function(DateTime month)? incomeIn;
 
   @override
   State<_PaceView> createState() => _PaceViewState();
@@ -482,7 +489,9 @@ class _PaceViewState extends State<_PaceView> {
     final thisLine = _cumulative(month, upTo);
     final lastLine = _cumulative(prev, daysInMonth(prev));
     final spent = thisLine.isEmpty ? 0.0 : thisLine.last;
-    final paceNow = widget.budget * upTo / days;
+    // Budget plus that month's income, matching "Left this month".
+    final target = widget.budget + (widget.incomeIn?.call(month) ?? 0);
+    final paceNow = target * upTo / days;
     final gap = paceNow - spent;
     final h = widget.hidden;
     final lastSame = lastLine.isEmpty
@@ -497,12 +506,12 @@ class _PaceViewState extends State<_PaceView> {
     } else if (gap >= 0) {
       verdict = current
           ? '${rs(gap, hidden: h)} under budget pace — nice.'
-          : 'Finished ${rs(widget.budget - spent, hidden: h)} under budget.';
+          : 'Finished ${rs(target - spent, hidden: h)} under budget.';
       color = K.mint;
     } else {
       verdict = current
           ? '${rs(-gap, hidden: h)} ahead of budget pace. Ease off a little.'
-          : 'Finished ${rs(spent - widget.budget, hidden: h)} over budget.';
+          : 'Finished ${rs(spent - target, hidden: h)} over budget.';
       color = K.rose;
     }
 
@@ -527,7 +536,7 @@ class _PaceViewState extends State<_PaceView> {
               size: Size.infinite,
               painter: _PacePainter(
                 days: days,
-                budget: widget.budget,
+                budget: target,
                 current: thisLine,
                 previous: lastLine,
                 progress: t,

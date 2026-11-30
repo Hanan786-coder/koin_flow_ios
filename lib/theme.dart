@@ -53,6 +53,40 @@ class K {
     _ => Icons.blur_on_rounded,
   };
 
+  /// Where income comes from.
+  static const incomeSources = [
+    'Salary',
+    'Freelance',
+    'Business',
+    'Bonus',
+    'Gift',
+    'Refund',
+    'Investment',
+    'Other',
+  ];
+
+  static Color incomeColor(String source) => switch (source) {
+    'Salary' => mint,
+    'Freelance' => const Color(0xFF8FC7E8),
+    'Business' => brass,
+    'Bonus' => const Color(0xFFF0A86B),
+    'Gift' => const Color(0xFFF2A3C6),
+    'Refund' => const Color(0xFFC6A8F0),
+    'Investment' => const Color(0xFF6FD3C7),
+    _ => sage,
+  };
+
+  static IconData incomeIcon(String source) => switch (source) {
+    'Salary' => Icons.work_rounded,
+    'Freelance' => Icons.laptop_mac_rounded,
+    'Business' => Icons.storefront_rounded,
+    'Bonus' => Icons.stars_rounded,
+    'Gift' => Icons.card_giftcard_rounded,
+    'Refund' => Icons.replay_rounded,
+    'Investment' => Icons.trending_up_rounded,
+    _ => Icons.savings_rounded,
+  };
+
   /// Display face — headings and every amount.
   static TextStyle display(
     double size, {

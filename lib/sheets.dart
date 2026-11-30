@@ -778,3 +778,256 @@ class _BudgetSheetState extends State<BudgetSheet> {
     );
   }
 }
+
+class IncomeSheetResult {
+  IncomeSheetResult.saved(this.income) : deleted = false;
+  IncomeSheetResult.deleted(this.income) : deleted = true;
+  final Income income;
+  final bool deleted;
+}
+
+/// Log money coming in. Mint instead of brass so it never looks like spending.
+class AddIncomeSheet extends StatefulWidget {
+  const AddIncomeSheet({super.key, this.initial});
+  final Income? initial;
+
+  @override
+  State<AddIncomeSheet> createState() => _AddIncomeSheetState();
+}
+
+class _AddIncomeSheetState extends State<AddIncomeSheet> {
+  late final _source = TextEditingController(
+    text: widget.initial?.source ?? '',
+  );
+  late final _amount = TextEditingController(
+    text: widget.initial == null
+        ? ''
+        : groupDigits(
+            widget.initial!.amount,
+            decimals: widget.initial!.amount % 1 == 0 ? 0 : 2,
+          ).replaceAll(',', ''),
+  );
+  late final _note = TextEditingController(text: widget.initial?.note ?? '');
+  late String _category = widget.initial?.category ?? 'Salary';
+  late DateTime _date = widget.initial?.date ?? DateTime.now();
+  int _shake = 0;
+  String? _error;
+
+  bool get _editing => widget.initial != null;
+
+  /// A ready-made name for each source, used when the name is left empty.
+  String _defaultName(String category) => switch (category) {
+    'Salary' => '${monthLong(_date.month)} salary',
+    'Freelance' => 'Freelance work',
+    'Business' => 'Business income',
+    'Bonus' => 'Bonus',
+    'Gift' => 'Gift',
+    'Refund' => 'Refund',
+    'Investment' => 'Investment return',
+    _ => 'Income',
+  };
+
+  @override
+  void dispose() {
+    _source.dispose();
+    _amount.dispose();
+    _note.dispose();
+    super.dispose();
+  }
+
+  Future<void> _pickDate() async {
+    final picked = await pickDateIOS(
+      context,
+      initial: _date,
+      minimum: DateTime(2020),
+      maximum: DateTime.now().add(const Duration(days: 365)),
+      title: 'Received on',
+    );
+    if (picked != null) {
+      final now = DateTime.now();
+      setState(
+        () => _date = DateTime(
+          picked.year,
+          picked.month,
+          picked.day,
+          now.hour,
+          now.minute,
+        ),
+      );
+    }
+  }
+
+  void _setDay(int daysAgo) =>
+      setState(() => _date = DateTime.now().subtract(Duration(days: daysAgo)));
+
+  void _submit() {
+    final amount = parseAmount(_amount.text);
+    if (amount == null) {
+      HapticFeedback.heavyImpact();
+      setState(() {
+        _shake++;
+        _error = 'Enter an amount above zero.';
+      });
+      return;
+    }
+    HapticFeedback.mediumImpact();
+    final source = _source.text.trim().isEmpty
+        ? _defaultName(_category)
+        : _source.text.trim();
+    final income =
+        widget.initial?.copyWith(
+          source: source,
+          amount: amount,
+          category: _category,
+          date: _date,
+          note: _note.text.trim(),
+        ) ??
+        Income(
+          source: source,
+          amount: amount,
+          category: _category,
+          date: _date,
+          note: _note.text.trim(),
+        );
+    Navigator.pop(context, IncomeSheetResult.saved(income));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final today = dayOnly(DateTime.now());
+    final d = dayOnly(_date);
+    final isToday = d == today;
+    final isYesterday = d == today.subtract(const Duration(days: 1));
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        20,
+        0,
+        20,
+        MediaQuery.viewInsetsOf(context).bottom + 24,
+      ),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _SheetTitle(
+              _editing ? 'Edit income' : 'New income',
+              trailing: _editing
+                  ? IconButton(
+                      tooltip: 'Delete income',
+                      onPressed: () => Navigator.pop(
+                        context,
+                        IncomeSheetResult.deleted(widget.initial!),
+                      ),
+                      icon: const Icon(
+                        Icons.delete_outline_rounded,
+                        color: K.rose,
+                      ),
+                    )
+                  : null,
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Adds to what you have left this month.',
+              style: K.body(14, color: K.sage, height: 1.4),
+            ),
+            const SizedBox(height: 18),
+            _Shake(
+              trigger: _shake,
+              child: _AmountField(
+                controller: _amount,
+                color: K.mint,
+                autofocus: !_editing,
+                onChanged: (_) => setState(() => _error = null),
+              ),
+            ),
+            AnimatedSize(
+              duration: K.motion(context, 200),
+              child: _error == null
+                  ? const SizedBox(height: 18)
+                  : Padding(
+                      padding: const EdgeInsets.only(top: 8, bottom: 10),
+                      child: Center(
+                        child: Text(_error!, style: K.body(13, color: K.rose)),
+                      ),
+                    ),
+            ),
+            Text('Where is it from?', style: K.body(13, color: K.sage)),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final c in K.incomeSources)
+                  PillChip(
+                    label: c,
+                    icon: K.incomeIcon(c),
+                    color: K.incomeColor(c),
+                    selected: _category == c,
+                    onTap: () => setState(() => _category = c),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            TextField(
+              controller: _source,
+              textCapitalization: TextCapitalization.sentences,
+              decoration: InputDecoration(
+                hintText: '${_defaultName(_category)} (or type a name)',
+                prefixIcon: const Icon(Icons.edit_rounded, size: 20),
+              ),
+            ),
+            const SizedBox(height: 18),
+            Text('Received', style: K.body(13, color: K.sage)),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                PillChip(
+                  label: 'Today',
+                  color: K.mint,
+                  selected: isToday,
+                  onTap: () => _setDay(0),
+                ),
+                PillChip(
+                  label: 'Yesterday',
+                  color: K.mint,
+                  selected: isYesterday,
+                  onTap: () => _setDay(1),
+                ),
+                PillChip(
+                  label: isToday || isYesterday
+                      ? 'Pick a date'
+                      : relativeDay(_date),
+                  icon: Icons.calendar_today_rounded,
+                  color: K.mint,
+                  selected: !isToday && !isYesterday,
+                  onTap: _pickDate,
+                ),
+              ],
+            ),
+            const SizedBox(height: 18),
+            TextField(
+              controller: _note,
+              textCapitalization: TextCapitalization.sentences,
+              decoration: const InputDecoration(
+                hintText: 'Note (optional)',
+                prefixIcon: Icon(Icons.notes_rounded, size: 20),
+              ),
+            ),
+            const SizedBox(height: 22),
+            FilledButton(
+              onPressed: _submit,
+              style: FilledButton.styleFrom(
+                backgroundColor: K.mint,
+                foregroundColor: K.ledger,
+              ),
+              child: Text(_editing ? 'Save changes' : 'Add income'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

@@ -3,9 +3,13 @@ import 'models.dart';
 /// Sample data for previews. Only used when built with --dart-define=DEMO=true.
 const kDemo = bool.fromEnvironment('DEMO');
 
-({List<Expense> expenses, List<MoneyEntry> debts, List<Bill> bills}) demoData(
-  DateTime now,
-) {
+({
+  List<Expense> expenses,
+  List<MoneyEntry> debts,
+  List<Bill> bills,
+  List<Income> incomes,
+})
+demoData(DateTime now) {
   DateTime ago(int days, [int hour = 13]) =>
       DateTime(now.year, now.month, now.day - days, hour);
   final lastMonth = DateTime(now.year, now.month - 1);
@@ -140,5 +144,52 @@ const kDemo = bool.fromEnvironment('DEMO');
       paidMonths: [Bill.monthKey(now)],
     ),
   ];
-  return (expenses: expenses, debts: debts, bills: bills);
+  final incomes = [
+    Income(
+      source: '${_month(now.month)} salary',
+      amount: 120000,
+      category: 'Salary',
+      date: DateTime(now.year, now.month, 1, 10),
+    ),
+    Income(
+      source: 'Logo design for Hamza',
+      amount: 18000,
+      category: 'Freelance',
+      date: ago(3, 16),
+    ),
+    Income(
+      source: 'Eidi from Nana',
+      amount: 5000,
+      category: 'Gift',
+      date: ago(9, 12),
+    ),
+    Income(
+      source: '${_month(lastMonth.month)} salary',
+      amount: 120000,
+      category: 'Salary',
+      date: DateTime(lastMonth.year, lastMonth.month, 1, 10),
+    ),
+    Income(
+      source: 'Website fix',
+      amount: 9000,
+      category: 'Freelance',
+      date: DateTime(lastMonth.year, lastMonth.month, 18, 15),
+    ),
+  ].where((e) => !e.date.isAfter(now)).toList();
+  return (expenses: expenses, debts: debts, bills: bills, incomes: incomes);
 }
+
+String _month(int m) => const [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+][m - 1];
