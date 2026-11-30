@@ -44,6 +44,7 @@ class _HomePageState extends State<HomePage> {
   List<Expense> _expenses = [];
   List<MoneyEntry> _debts = [];
   List<Bill> _bills = [];
+  List<Income> _incomes = [];
   String _name = 'Abdul Hanan';
   bool _hideAmounts = false;
 
@@ -53,6 +54,11 @@ class _HomePageState extends State<HomePage> {
   String _dateFilter = 'All time';
   DateTime? _specificDate;
   bool _sortNewestFirst = true;
+
+  /// Money tab shows spending or income.
+  bool _showIncome = false;
+  String _incomeQuery = '';
+  String _incomeSource = 'All';
 
   OverlayEntry? _toastEntry;
   Timer? _toastTimer;
@@ -81,6 +87,7 @@ class _HomePageState extends State<HomePage> {
     'expenses': [],
     'debts': [],
     'bills': [],
+    'incomes': [],
   };
 
   /// Saving is blocked until stored data has been read, so a slow or failed
@@ -140,6 +147,11 @@ class _HomePageState extends State<HomePage> {
       prefs.getStringList('bills') ?? [],
       Bill.fromJson,
     );
+    final incomes = _decodeAll(
+      'incomes',
+      prefs.getStringList('incomes') ?? [],
+      Income.fromJson,
+    );
     final startRaw = prefs.getString('budgetExpenseStart');
     if (!mounted) return;
     {
@@ -148,6 +160,7 @@ class _HomePageState extends State<HomePage> {
         _expenses = expenses;
         _debts = debts;
         _bills = bills;
+        _incomes = incomes;
         final budget = prefs.get('budget');
         _budget = budget is num && budget > 0 ? budget.toDouble() : 240000;
         _budgetExpenseStart = startRaw == null
@@ -162,6 +175,7 @@ class _HomePageState extends State<HomePage> {
           _expenses = demo.expenses;
           _debts = demo.debts;
           _bills = demo.bills;
+          _incomes = demo.incomes;
           _budget = 150000;
         }
       });
@@ -182,6 +196,10 @@ class _HomePageState extends State<HomePage> {
     await prefs.setStringList('bills', [
       ..._bills.map((e) => jsonEncode(e.toJson())),
       ..._unreadable['bills']!,
+    ]);
+    await prefs.setStringList('incomes', [
+      ..._incomes.map((e) => jsonEncode(e.toJson())),
+      ..._unreadable['incomes']!,
     ]);
     await prefs.setDouble('budget', _budget);
     if (_budgetExpenseStart == null) {
@@ -209,6 +227,19 @@ class _HomePageState extends State<HomePage> {
   );
 
   double get _spent => _budgetExpenses.fold(0, (s, e) => s + e.amount);
+
+  /// Income that counts toward this month, with the same rules as spending:
+  /// this calendar month, and after a "start fresh" budget reset.
+  Iterable<Income> get _budgetIncomes => _incomes.where(
+    (e) =>
+        _inMonth(e.date, _now) &&
+        (_budgetExpenseStart == null || !e.date.isBefore(_budgetExpenseStart!)),
+  );
+
+  double get _earned => _budgetIncomes.fold(0, (s, e) => s + e.amount);
+
+  /// Budget plus this month's income: everything you can spend this month.
+  double get _available => _budget + _earned;
 
   double get _spentToday {
     final t = dayOnly(_now);
@@ -241,8 +272,8 @@ class _HomePageState extends State<HomePage> {
 
   double get _reserved => _unpaidBills.fold(0, (s, b) => s + b.amount);
 
-  /// Money lent out is treated as already gone from the budget.
-  double get _left => _budget - _spent - _received;
+  /// Income adds to the budget; money lent out is treated as already gone.
+  double get _left => _available - _spent - _received;
 
   int get _daysLeft => daysInMonth(_now) - _now.day + 1;
 
@@ -279,6 +310,27 @@ class _HomePageState extends State<HomePage> {
               (_expenseCategory == 'All' || e.category == _expenseCategory) &&
               (q.isEmpty ||
                   e.title.toLowerCase().contains(q) ||
+                  e.note.toLowerCase().contains(q) ||
+                  e.category.toLowerCase().contains(q)) &&
+              _matchesDate(e.date),
+        )
+        .toList();
+    result.sort(
+      (a, b) => _sortNewestFirst
+          ? b.date.compareTo(a.date)
+          : a.date.compareTo(b.date),
+    );
+    return result;
+  }
+
+  List<Income> get _filteredIncomes {
+    final q = _incomeQuery.toLowerCase();
+    final result = _incomes
+        .where(
+          (e) =>
+              (_incomeSource == 'All' || e.category == _incomeSource) &&
+              (q.isEmpty ||
+                  e.source.toLowerCase().contains(q) ||
                   e.note.toLowerCase().contains(q) ||
                   e.category.toLowerCase().contains(q)) &&
               _matchesDate(e.date),
@@ -358,6 +410,55 @@ class _HomePageState extends State<HomePage> {
       actionLabel: 'Undo',
       onAction: () {
         setState(() => _expenses.insert(math.min(index, _expenses.length), e));
+        _save();
+      },
+    );
+  }
+
+  Future<void> _openIncome([Income? initial]) async {
+    final result = await _sheet<IncomeSheetResult>(
+      AddIncomeSheet(initial: initial),
+    );
+    if (result == null || !mounted) return;
+    if (result.deleted) {
+      _deleteIncome(result.income);
+      return;
+    }
+    final income = result.income;
+    setState(() {
+      final i = _incomes.indexWhere((x) => x.id == income.id);
+      if (i >= 0) {
+        _incomes[i] = income;
+      } else {
+        _incomes = [income, ..._incomes];
+      }
+    });
+    await _save();
+    if (!mounted) return;
+    final counts = _budgetIncomes.any((e) => e.id == income.id);
+    _toast(
+      initial != null
+          ? 'Changes saved'
+          : counts
+          ? '+${rs(income.amount, hidden: _hideAmounts)} added · ${rs(math.max(0, _left - _reserved), hidden: _hideAmounts)} left to spend'
+          : '${income.source} saved',
+      icon: Icons.south_west_rounded,
+    );
+  }
+
+  void _deleteIncome(Income income) {
+    final index = _incomes.indexWhere((x) => x.id == income.id);
+    if (index < 0) return;
+    setState(() => _incomes.removeAt(index));
+    _save();
+    _toast(
+      '${income.source} deleted',
+      icon: Icons.delete_outline_rounded,
+      actionLabel: 'Undo',
+      onAction: () {
+        setState(
+          () => _incomes.insert(math.min(index, _incomes.length), income),
+        );
         _save();
       },
     );
@@ -518,8 +619,9 @@ class _HomePageState extends State<HomePage> {
     final countIt = await showIOSAlert<bool?>(
       context,
       title: 'Set budget to ${rs(value)}?',
-      message:
-          'You\'ve spent ${rs(_spent)} this month. Should that count toward the new budget?',
+      message: _earned > 0
+          ? 'This month you\'ve spent ${rs(_spent)} and received ${rs(_earned)}. Should both count toward the new budget?'
+          : 'You\'ve spent ${rs(_spent)} this month. Should that count toward the new budget?',
       actions: const [
         IOSAction<bool?>('Count it', true, isDefault: true),
         IOSAction<bool?>('Start fresh from today', false),
@@ -603,6 +705,8 @@ class _HomePageState extends State<HomePage> {
     final dueSoon = _unpaidBills.where((b) => b.daysUntilDue(today) <= 7);
     final lines = <String>[
       'You can spend about ${rs(_safePerDay)} a day for the next $_daysLeft days.',
+      if (_earned > 0)
+        'You\'ve received ${rs(_earned)} this month, which is added to your budget.',
       if (dueSoon.isEmpty)
         'No bills due in the next 7 days.'
       else
@@ -624,6 +728,7 @@ class _HomePageState extends State<HomePage> {
     'expenses': _expenses.map((e) => e.toJson()).toList(),
     'balances': _debts.map((e) => e.toJson()).toList(),
     'bills': _bills.map((e) => e.toJson()).toList(),
+    'incomes': _incomes.map((e) => e.toJson()).toList(),
     'monthlyBudget': _budget,
     'currency': 'PKR',
   };
@@ -633,7 +738,7 @@ class _HomePageState extends State<HomePage> {
       context,
       title: 'Back up your ledger',
       message:
-          'Copies ${_expenses.length} expenses, ${_debts.length} balances, ${_bills.length} bills and your budget as text. Paste it into Notes or send it to yourself.',
+          'Copies ${_expenses.length} expenses, ${_incomes.length} income entries, ${_debts.length} balances, ${_bills.length} bills and your budget as text. Paste it into Notes or send it to yourself.',
       actions: const [
         IOSAction('Cancel', false),
         IOSAction('Copy backup', true, isDefault: true),
@@ -678,11 +783,20 @@ class _HomePageState extends State<HomePage> {
                 .map((e) => Bill.fromJson(Map<String, dynamic>.from(e as Map)))
                 .toList()
           : _bills;
+      // Older backups have no income: keep what's on the phone.
+      final incomesRaw = decoded['incomes'];
+      final incomes = incomesRaw is List
+          ? incomesRaw
+                .map(
+                  (e) => Income.fromJson(Map<String, dynamic>.from(e as Map)),
+                )
+                .toList()
+          : _incomes;
       if (!mounted) return;
       final ok = await _confirmDestructive(
         title: 'Replace data on this phone?',
         message:
-            'The backup has ${expenses.length} expenses and ${debts.length} balances. What\'s on this phone now will be replaced.',
+            'The backup has ${expenses.length} expenses${incomesRaw is List ? ', ' : ' '}${incomesRaw is List ? '${incomes.length} income entries and ' : 'and '}${debts.length} balances. What\'s on this phone now will be replaced.',
         confirmLabel: 'Replace',
       );
       if (!ok || !mounted) return;
@@ -691,6 +805,7 @@ class _HomePageState extends State<HomePage> {
         _expenses = expenses;
         _debts = debts;
         _bills = bills;
+        _incomes = incomes;
         if (budget is num && budget > 0) _budget = budget.toDouble();
       });
       await _save();
@@ -773,6 +888,7 @@ class _HomePageState extends State<HomePage> {
   Widget build(BuildContext context) {
     final pages = [_overview(), _expensesPage(), _peoplePage(), _planPage()];
     final fab = switch (_tab) {
+      1 when _showIncome => ('Add income', () => _openIncome()),
       0 || 1 => ('Add expense', () => _openExpense()),
       2 => ('Add balance', _addDebt),
       _ => ('Add bill', () => _openBill()),
@@ -953,14 +1069,23 @@ class _HomePageState extends State<HomePage> {
           now: _now,
           budget: _budget,
           hidden: _hideAmounts,
+          incomeIn: (m) => _incomes
+              .where(
+                (e) =>
+                    _inMonth(e.date, m) &&
+                    (!_inMonth(m, _now) ||
+                        _budgetExpenseStart == null ||
+                        !e.date.isBefore(_budgetExpenseStart!)),
+              )
+              .fold(0.0, (s, e) => s + e.amount),
         ),
         const SizedBox(height: 28),
         SectionHeader(
           'Recent',
-          action: _expenses.isEmpty ? null : 'See all',
+          action: _expenses.isEmpty && _incomes.isEmpty ? null : 'See all',
           onAction: () => setState(() => _tab = 1),
         ),
-        if (_expenses.isEmpty)
+        if (_expenses.isEmpty && _incomes.isEmpty)
           EmptyNote(
             icon: Icons.receipt_long_rounded,
             title: 'Your ledger is open',
@@ -973,11 +1098,15 @@ class _HomePageState extends State<HomePage> {
             padding: const EdgeInsets.symmetric(vertical: 6),
             child: Column(
               children: [
-                for (final e in (List.of(
-                  _expenses,
-                )..sort((a, b) => b.date.compareTo(a.date))).take(4))
-                  _expenseRow(e, swipe: false),
-              ],
+                for (final item in [
+                  ..._expenses.map((e) => (e.date, e as Object)),
+                  ..._incomes.map((e) => (e.date, e as Object)),
+                ]..sort((a, b) => b.$1.compareTo(a.$1)))
+                  if (item.$2 is Expense)
+                    _expenseRow(item.$2 as Expense, swipe: false)
+                  else
+                    _incomeRow(item.$2 as Income, swipe: false),
+              ].take(5).toList(),
             ),
           ),
         const SizedBox(height: 28),
@@ -998,8 +1127,11 @@ class _HomePageState extends State<HomePage> {
   }
 
   Widget _hero() {
-    final spentRatio = _budget <= 0 ? 0.0 : (_spent + _received) / _budget;
-    final reservedRatio = _budget <= 0 ? 0.0 : _reserved / _budget;
+    // Income widens the ring: the arc is measured against budget + income.
+    final spentRatio = _available <= 0
+        ? 0.0
+        : (_spent + _received) / _available;
+    final reservedRatio = _available <= 0 ? 0.0 : _reserved / _available;
     final monthRatio = _now.day / daysInMonth(_now);
     final over = _left < 0;
     return Panel(
@@ -1040,6 +1172,11 @@ class _HomePageState extends State<HomePage> {
                   'of ${rs(_budget, hidden: _hideAmounts)}',
                   style: K.body(13, color: K.sage),
                 ),
+                if (_earned > 0)
+                  Text(
+                    '+ ${rs(_earned, hidden: _hideAmounts)} income',
+                    style: K.body(13, color: K.mint, weight: FontWeight.w600),
+                  ),
               ],
             ),
           ),
@@ -1050,7 +1187,7 @@ class _HomePageState extends State<HomePage> {
                 'Safe per day',
                 _safePerDay,
                 K.brass,
-                '$_daysLeft days left',
+                _daysLeft == 1 ? 'Last day' : '$_daysLeft days left',
               ),
               _divider(),
               _heroFact(
@@ -1073,6 +1210,33 @@ class _HomePageState extends State<HomePage> {
                     : '${_unpaidBills.length} unpaid',
               ),
             ],
+          ),
+          const SizedBox(height: 18),
+          Pressable(
+            onTap: () => _openIncome(),
+            semanticLabel: 'Add income',
+            child: Container(
+              height: 44,
+              decoration: BoxDecoration(
+                color: K.mint.withValues(alpha: .12),
+                borderRadius: BorderRadius.circular(40),
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  const Icon(Icons.south_west_rounded, size: 18, color: K.mint),
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: Text(
+                      _earned > 0 ? 'Add more income' : 'Got paid? Add income',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: K.body(14, color: K.mint, weight: FontWeight.w700),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ),
         ],
       ),
@@ -1334,6 +1498,60 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
+  Widget _incomeRow(Income e, {bool swipe = true, bool showDate = true}) {
+    final row = Pressable(
+      onTap: () => _openIncome(e),
+      scale: .985,
+      semanticLabel: '${e.source}, received ${rs(e.amount)}',
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        child: Row(
+          children: [
+            CategoryBadge(e.category, income: true),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    e.source,
+                    style: K.body(15, weight: FontWeight.w600),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    [
+                      e.category,
+                      if (showDate) relativeDay(e.date, now: _now),
+                      if (e.note.isNotEmpty) e.note,
+                    ].join('  ·  '),
+                    style: K.body(13, color: K.sage),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 10),
+            Text(
+              _hideAmounts ? 'Rs ••••' : '+${rs(e.amount)}',
+              style: K.display(16, weight: FontWeight.w600, color: K.mint),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (!swipe) return row;
+    return Dismissible(
+      key: ValueKey('inc-${e.id}'),
+      direction: DismissDirection.endToStart,
+      onDismissed: (_) => _deleteIncome(e),
+      background: _swipeBackground(),
+      child: row,
+    );
+  }
+
   Widget _swipeBackground() => Container(
     alignment: Alignment.centerRight,
     padding: const EdgeInsets.only(right: 22),
@@ -1487,7 +1705,20 @@ class _HomePageState extends State<HomePage> {
     ],
   );
 
-  Widget _expensesPage() {
+  Widget _moneySwitch() => Segmented(
+    options: const ['Expenses', 'Income'],
+    value: _showIncome ? 'Income' : 'Expenses',
+    onChanged: (v) => setState(() {
+      _showIncome = v == 'Income';
+      // The search box is rebuilt empty, so drop the old query with it.
+      _expenseQuery = '';
+      _incomeQuery = '';
+    }),
+  );
+
+  Widget _expensesPage() => _showIncome ? _incomePage() : _spendingPage();
+
+  Widget _spendingPage() {
     final list = _filteredExpenses;
     final total = list.fold(0.0, (s, e) => s + e.amount);
     final filtered =
@@ -1502,11 +1733,13 @@ class _HomePageState extends State<HomePage> {
     }
 
     return _page(
-      title: 'Expenses',
+      title: 'Money',
       subtitle:
-          '${list.length} ${list.length == 1 ? 'entry' : 'entries'} · ${rs(total, hidden: _hideAmounts)}',
+          '${list.length} ${list.length == 1 ? 'expense' : 'expenses'} · ${rs(total, hidden: _hideAmounts)}',
 
       children: [
+        _moneySwitch(),
+        const SizedBox(height: 16),
         _searchRow(
           hint: 'Search expenses',
           onChanged: (v) => setState(() => _expenseQuery = v),
@@ -1598,6 +1831,271 @@ class _HomePageState extends State<HomePage> {
       ],
     );
   }
+
+  Widget _incomePage() {
+    final list = _filteredIncomes;
+    final total = list.fold(0.0, (s, e) => s + e.amount);
+    final filtered =
+        _dateFilter != 'All time' ||
+        !_sortNewestFirst ||
+        _incomeSource != 'All';
+    final groups = <DateTime, List<Income>>{};
+    for (final e in list) {
+      groups.putIfAbsent(dayOnly(e.date), () => []).add(e);
+    }
+    return _page(
+      title: 'Money',
+      subtitle:
+          '${list.length} ${list.length == 1 ? 'payment' : 'payments'} received · ${rs(total, hidden: _hideAmounts)}',
+      children: [
+        _moneySwitch(),
+        const SizedBox(height: 16),
+        _cashFlowCard(),
+        const SizedBox(height: 18),
+        _searchRow(
+          hint: 'Search income',
+          onChanged: (v) => setState(() => _incomeQuery = v),
+          onFilter: _showFilters,
+          filterActive: _dateFilter != 'All time' || !_sortNewestFirst,
+        ),
+        const SizedBox(height: 14),
+        SizedBox(
+          height: 40,
+          child: ListView(
+            scrollDirection: Axis.horizontal,
+            clipBehavior: Clip.none,
+            children: [
+              for (final c in ['All', ...K.incomeSources])
+                Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: PillChip(
+                    label: c,
+                    color: c == 'All' ? K.mint : K.incomeColor(c),
+                    selected: _incomeSource == c,
+                    onTap: () => setState(() => _incomeSource = c),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        if (filtered) ...[
+          const SizedBox(height: 10),
+          Text(
+            '$_dateFilterLabel · ${_sortNewestFirst ? 'Newest first' : 'Oldest first'}${_incomeSource == 'All' ? '' : ' · $_incomeSource'}',
+            style: K.body(13, color: K.sage),
+          ),
+        ],
+        const SizedBox(height: 18),
+        if (list.isEmpty)
+          EmptyNote(
+            icon: _incomes.isEmpty
+                ? Icons.savings_rounded
+                : Icons.search_off_rounded,
+            title: _incomes.isEmpty ? 'No income yet' : 'Nothing matches',
+            body: _incomes.isEmpty
+                ? 'Add your salary, freelance payments or gifts. This month\'s income adds to what you can spend.'
+                : 'Try another search, source or date.',
+            action: _incomes.isEmpty ? 'Add income' : null,
+            onAction: () => _openIncome(),
+          )
+        else
+          for (final day in groups.keys) ...[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(4, 6, 4, 8),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      relativeDay(day, now: _now),
+                      style: K.body(14, weight: FontWeight.w700),
+                    ),
+                  ),
+                  Text(
+                    '+${rs(groups[day]!.fold(0.0, (s, e) => s + e.amount), hidden: _hideAmounts)}',
+                    style: K.body(13, color: K.mint),
+                  ),
+                ],
+              ),
+            ),
+            Panel(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              radius: K.rTile,
+              child: Column(
+                children: [
+                  for (final e in groups[day]!) _incomeRow(e, showDate: false),
+                ],
+              ),
+            ),
+            const SizedBox(height: 14),
+          ],
+        if (list.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Text(
+              'Tap an entry to edit it. Swipe left to delete.',
+              textAlign: TextAlign.center,
+              style: K.body(12, color: K.sage.withValues(alpha: .7)),
+            ),
+          ),
+      ],
+    );
+  }
+
+  /// Money in vs money out: this month, plus the last six months as bars.
+  Widget _cashFlowCard() {
+    final h = _hideAmounts;
+    final months = [
+      for (var i = 5; i >= 0; i--) DateTime(_now.year, _now.month - i),
+    ];
+    double inOf(DateTime m) => _incomes
+        .where((e) => _inMonth(e.date, m))
+        .fold(0.0, (s, e) => s + e.amount);
+    double outOf(DateTime m) => _expenses
+        .where((e) => _inMonth(e.date, m))
+        .fold(0.0, (s, e) => s + e.amount);
+    final ins = [for (final m in months) inOf(m)];
+    final outs = [for (final m in months) outOf(m)];
+    final moneyIn = ins.last;
+    final moneyOut = outs.last;
+    final net = moneyIn - moneyOut;
+    final rate = moneyIn <= 0 ? null : (net / moneyIn * 100).round();
+    final peak = [...ins, ...outs].fold<double>(0, math.max);
+
+    Widget stat(String label, String value, Color color) => Expanded(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(label, style: K.body(12, color: K.sage)),
+          const SizedBox(height: 2),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text(value, style: K.display(17, color: color)),
+          ),
+        ],
+      ),
+    );
+
+    return Panel(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('Cash flow', style: K.display(19, spacing: -0.3)),
+          Text(
+            '${monthLong(_now.month)} so far',
+            style: K.body(13, color: K.sage),
+          ),
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              stat('Money in', '+${rs(moneyIn, hidden: h)}', K.mint),
+              stat('Money out', '−${rs(moneyOut, hidden: h)}', K.parchment),
+              stat(
+                net >= 0 ? 'Saved' : 'Overspent',
+                rs(net.abs(), hidden: h),
+                net >= 0 ? K.mint : K.rose,
+              ),
+            ],
+          ),
+          if (rate != null) ...[
+            const SizedBox(height: 10),
+            Text(
+              rate >= 0
+                  ? 'You kept $rate% of what came in this month.'
+                  : 'You spent more than came in this month.',
+              style: K.body(13, color: rate >= 0 ? K.mint : K.rose),
+            ),
+          ],
+          const SizedBox(height: 18),
+          SizedBox(
+            height: 96,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                for (var i = 0; i < months.length; i++)
+                  Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: [
+                          for (final (v, c) in [
+                            (ins[i], K.mint),
+                            (outs[i], K.brass),
+                          ])
+                            Expanded(
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 1.5,
+                                ),
+                                child: TweenAnimationBuilder<double>(
+                                  tween: Tween(end: peak == 0 ? 0 : v / peak),
+                                  duration: K.motion(context, 700 + i * 60),
+                                  curve: Curves.easeOutCubic,
+                                  builder: (context, t, _) => Container(
+                                    height: math.max(4, 96 * t),
+                                    decoration: BoxDecoration(
+                                      color: v == 0
+                                          ? K.seam
+                                          : c.withValues(
+                                              alpha: i == months.length - 1
+                                                  ? 1
+                                                  : .45,
+                                            ),
+                                      borderRadius: BorderRadius.circular(5),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              for (final m in months)
+                Expanded(
+                  child: Text(
+                    monthShort(m.month),
+                    textAlign: TextAlign.center,
+                    style: K.body(11, color: K.sage),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              _legendDot(K.mint, 'Money in'),
+              const SizedBox(width: 16),
+              _legendDot(K.brass, 'Money out'),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _legendDot(Color c, String label) => Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Container(
+        width: 10,
+        height: 10,
+        decoration: BoxDecoration(
+          color: c,
+          borderRadius: BorderRadius.circular(3),
+        ),
+      ),
+      const SizedBox(width: 6),
+      Text(label, style: K.body(12, color: K.sage)),
+    ],
+  );
 
   // ───────────────────────── people ─────────────────────────
 
@@ -1875,11 +2373,12 @@ class _HomePageState extends State<HomePage> {
     final free = math.max(0.0, _left - _reserved);
     final parts = [
       ('Spent', _spent, K.brass),
-      ('Lent out', _received, K.mint),
+      // Sky, not mint: mint now means income.
+      ('Lent out', _received, const Color(0xFF8FC7E8)),
       ('Bills set aside', _reserved, const Color(0xFFF0A86B)),
       ('Free to spend', free, K.seam),
     ];
-    final total = math.max(_budget, parts.fold(0.0, (s, p) => s + p.$2));
+    final total = math.max(_available, parts.fold(0.0, (s, p) => s + p.$2));
     final over = _left - _reserved < 0;
     return Pressable(
       onTap: _editBudget,
@@ -1936,6 +2435,39 @@ class _HomePageState extends State<HomePage> {
               'About ${rs(_budget / daysInMonth(_now), hidden: h)} a day in ${monthLong(_now.month)}',
               style: K.body(13, color: K.sage),
             ),
+            if (_earned > 0) ...[
+              const SizedBox(height: 10),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 8,
+                ),
+                decoration: BoxDecoration(
+                  color: K.mint.withValues(alpha: .12),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(
+                      Icons.south_west_rounded,
+                      size: 16,
+                      color: K.mint,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        '+${rs(_earned, hidden: h)} income this month · ${rs(_available, hidden: h)} to spend in total',
+                        style: K.body(
+                          13,
+                          color: K.mint,
+                          weight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
             const SizedBox(height: 20),
             ClipRRect(
               borderRadius: BorderRadius.circular(8),
@@ -2199,7 +2731,7 @@ class _TabBar extends StatelessWidget {
 
   static const _items = [
     TabItem('Overview', 'circle.grid.2x2.fill', Icons.donut_large_rounded),
-    TabItem('Expenses', 'receipt.fill', Icons.receipt_long_rounded),
+    TabItem('Money', 'arrow.up.arrow.down', Icons.swap_vert_rounded),
     TabItem('People', 'person.2.fill', Icons.people_alt_rounded),
     TabItem('Plan', 'calendar', Icons.event_note_rounded),
   ];

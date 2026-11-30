@@ -209,14 +209,23 @@ class EmptyNote extends StatelessWidget {
 }
 
 class CategoryBadge extends StatelessWidget {
-  const CategoryBadge(this.category, {super.key, this.size = 44});
+  const CategoryBadge(
+    this.category, {
+    super.key,
+    this.size = 44,
+    this.income = false,
+  });
 
   final String category;
   final double size;
 
+  /// Draw an income source (Salary, Gift…) instead of a spending category.
+  final bool income;
+
   @override
   Widget build(BuildContext context) {
-    final c = K.categoryColor(category);
+    final c = income ? K.incomeColor(category) : K.categoryColor(category);
+    final icon = income ? K.incomeIcon(category) : K.categoryIcon(category);
     return Container(
       width: size,
       height: size,
@@ -224,7 +233,7 @@ class CategoryBadge extends StatelessWidget {
         color: c.withValues(alpha: .14),
         borderRadius: BorderRadius.circular(size * .34),
       ),
-      child: Icon(K.categoryIcon(category), color: c, size: size * .46),
+      child: Icon(icon, color: c, size: size * .46),
     );
   }
 }

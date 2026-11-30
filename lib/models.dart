@@ -181,3 +181,57 @@ class Bill {
         .toList(),
   );
 }
+
+/// Money coming in: salary, freelance work, gifts, refunds…
+class Income {
+  Income({
+    String? id,
+    required this.source,
+    required this.amount,
+    required this.category,
+    required this.date,
+    this.note = '',
+  }) : id = id ?? newId();
+
+  final String id;
+
+  /// Where it came from, e.g. "November salary" or "Logo design for Ali".
+  final String source;
+  final double amount;
+  final String category;
+  final DateTime date;
+  final String note;
+
+  Income copyWith({
+    String? source,
+    double? amount,
+    String? category,
+    DateTime? date,
+    String? note,
+  }) => Income(
+    id: id,
+    source: source ?? this.source,
+    amount: amount ?? this.amount,
+    category: category ?? this.category,
+    date: date ?? this.date,
+    note: note ?? this.note,
+  );
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'source': source,
+    'amount': amount,
+    'category': category,
+    'date': date.toIso8601String(),
+    'note': note,
+  };
+
+  factory Income.fromJson(Map<String, dynamic> json) => Income(
+    id: json['id'] as String?,
+    source: json['source'] as String,
+    amount: (json['amount'] as num).toDouble(),
+    category: json['category'] as String? ?? 'Other',
+    date: DateTime.parse(json['date'] as String),
+    note: json['note'] as String? ?? '',
+  );
+}
